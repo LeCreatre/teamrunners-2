@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+<title>TEAM Runners</title>
+<style>
+  :root{
+    --team-red:#C9301F;
+    --team-blue:#132766;
+    --bg:#ffffff;
+    --ink:#0f172a;
+  }
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial}
+  .wrap{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:16px;min-height:100svh;padding:12px}
+  .stage{position:relative;width:min(100vw, 1100px);aspect-ratio:16/9;touch-action:none}
+  canvas{background:var(--bg);display:block;width:100%;height:100%;box-shadow:0 12px 40px rgba(0,0,0,.08);border-radius:18px;image-rendering:pixelated}
+  .hud{position:absolute;inset:0;pointer-events:none}
+  .score{position:absolute;top:14px;right:16px;font-weight:800;font-size:22px;letter-spacing:.3px;
+         background:rgba(255,255,255,.7);backdrop-filter:saturate(140%) blur(4px);
+         border-radius:12px;padding:6px 10px;border:1px solid rgba(0,0,0,.06)}
+  .start-overlay,.gameover{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;
+    gap:14px;background:linear-gradient(180deg, rgba(255,255,255,.9), rgba(255,255,255,.7));
+    backdrop-filter: blur(4px);
+    padding:12px; text-align:center;
+    pointer-events:auto; /* кликается поверх canvas */
+  }
+  .title{font-weight:900;font-size:34px;color:var(--team-blue);letter-spacing:.3px}
+  .subtitle{opacity:.85;max-width:90%}
+  .row{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+  input[type="text"]{
+    width:min(70vw,280px);appearance:none;border-radius:14px;border:2px solid var(--team-blue);
+    padding:12px 14px;font-size:18px;font-weight:700;color:var(--team-blue);outline:none;background:#fff;pointer-events:auto
+  }
+  button{
+    appearance:none;border:0;background:var(--team-red);color:#fff;font-weight:900;
+    padding:12px 18px;border-radius:14px;font-size:18px;letter-spacing:.3px;
+    box-shadow:0 8px 20px rgba(201,48,31,.25);cursor:pointer;transition:transform .08s ease, filter .15s ease;pointer-events:auto
+  }
+  button:disabled{filter:grayscale(1) brightness(.9);cursor:not-allowed}
+  button:active{transform:translateY(1px)}
+  .leader{
+    width:min(100vw,1100px);border:1px solid rgba(0,0,0,.06);border-radius:16px;padding:12px 14px;
+    box-shadow:0 10px 28px rgba(0,0,0,.05);background:#fff
+  }
+  .leader h3{margin:0 0 8px 0;font-size:18px;color:var(--team-blue)}
+  .table{display:grid;grid-template-columns:48px 1fr 110px;gap:6px 10px;align-items:center}
+  .thead{opacity:.6;font-weight:800}
+  .cell{padding:6px 6px;border-radius:10px}
+  .rank{font-weight:900;color:var(--team-blue)}
+  .nick{font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pts{font-weight:900;text-align:right;color:var(--team-red)}
+  .hint{font-size:12px;opacity:.65}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="stage" id="stage">
+      <canvas id="game" width="1920" height="1080"></canvas>
+
+      <div class="hud" aria-hidden="true">
+        <div class="score"><span id="score">0</span></div>
+
+        <!-- Минималистичный старт: ник + кнопка -->
+        <div class="start-overlay" id="startUI" role="dialog" aria-modal="true">
+          <div class="title">TEAM Runners</div>
+          <div class="subtitle">Перепрыгивай препятствия. Держись как можно дольше.</div>
+          <div class="row">
+            <input id="nick" type="text" maxlength="20" inputmode="text" autocomplete="off" placeholder="Ваш ник">
+            <button id="startBtn" disabled>Начать</button>
+          </div>
+          <div class="hint">Ник обязателен. Управление: пробел / ↑ / тап для прыжка.</div>
+        </div>
+
+        <!-- Экран после проигрыша -->
+        <div class="gameover" id="overUI" style="display:none" role="dialog" aria-modal="true">
+          <div class="title">Игра окончена</div>
+          <div class="subtitle">Счёт: <b id="finalScore">0</b> • Рекорд: <b id="bestScore">0</b></div>
+          <div class="row"><button id="againBtn">Играть ещё раз</button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Лидерборд: один лучший результат на ник -->
+    <div class="leader" id="leaderBox">
+      <h3>Лидерборд (топ-15)</h3>
+      <div class="table thead">
+        <div class="cell">#</div><div class="cell">Ник</div><div class="cell" style="text-align:right">Очки</div>
+      </div>
+      <div id="leaderRows" class="table"></div>
+      <div class="hint">Сохраняется локально на устройстве. На каждого игрока — один лучший результат.</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  // --- ЛОГИКА И ПАРАМЕТРЫ ---
+  const LOGICAL_W = 1920, LOGICAL_H = 1080;
+  const GROUND_Y = LOGICAL_H - 200;
+
+  // Спокойная, но растущая сложность
+  let baseSpeed = 8.0;           // стартовая скорость мира
+  const maxSpeed = 20.0;         // верхняя граница
+  const accelPerSecond = 0.020;  // плавный разгон
+
+  // Препятствия: без «даблов» и без огромных дыр
+  const OBSTACLE_MIN_GAP = 320;
+  const OBSTACLE_MAX_GAP = 600;
+  const OBSTACLE_BASE_WIDTH = 58;
+  const OBSTACLE_MAX_HEIGHT = 160;
+
+  // Физика
+  const GRAVITY = 0.9;
+  const JUMP_VELOCITY = -22;
+
+  // Цвета
+  const C = { red:'#C9301F', blue:'#132766', bg:'#ffffff' };
+
+  // DOM
+  const stage = document.getElementById('stage');
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha:false, desynchronized:true });
+  const scoreEl = document.getElementById('score');
+  const startUI = document.getElementById('startUI');
+  const overUI = document.getElementById('overUI');
+  const startBtn = document.getElementById('startBtn');
+  const againBtn = document.getElementById('againBtn');
+  const nickInput = document.getElementById('nick');
+  const finalScoreEl = document.getElementById('finalScore');
+  const bestScoreEl = document.getElementById('bestScore');
+  const leaderRows = document.getElementById('leaderRows');
+
+  // Хранилище лидерборда
+  const LB_KEY = 'team_runners_leaderboard_v2';
+
+  // Масштабирование canvas под DPR (ограничим до 2х на мобиле)
+  function fitCanvas(){
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width  = Math.round(LOGICAL_W * dpr);
+    canvas.height = Math.round(LOGICAL_H * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0); // рисуем в логических координатах
+  }
+  fitCanvas();
+  window.addEventListener('resize', fitCanvas);
+
+  // --- Состояние ---
+  let running = false, score = 0, worldX = 0, lastSpawnX = 0;
+  let tPrev = performance.now(), nick = '';
+  let audioCtx = null;
+
+  // средняя скорость (для баланса/отладки; на экран не выводим)
+  let avgSpeed = 0, avgSamples = 0;
+
+  const player = { x:240, y:GROUND_Y-90, vy:0, w:64, h:90, onGround:true, animT:0 };
+  let obstacles = [];
+
+  // --- Лёгкий параллакс с offscreen-слоями (городской вайб) ---
+  const layers = [
+    { speed: 0.25, height: LOGICAL_H*0.20 },
+    { speed: 0.60, height: LOGICAL_H*0.26 },
+    { speed: 1.00, height: LOGICAL_H*0.32 },
+    { speed: 1.40, height: LOGICAL_H*0.40 },
+  ];
+  const layerOffsets = layers.map(()=>0);
+  const layerImages = layers.map(()=> prebuildLayer());
+
+  function prebuildLayer(){
+    const h = 240, off = document.createElement('canvas');
+    off.width = LOGICAL_W; off.height = h;
+    const cx = off.getContext('2d');
+    cx.fillStyle = '#eaf0ff';
+    cx.fillRect(0,0,off.width,off.height);
+
+    const stride = 280;
+    for (let x=0;x<off.width;x+=stride){
+      const w = stride * 0.78;
+      const bh = 60 + Math.random()*120;
+      cx.fillStyle = '#d0daf9';
+      cx.fillRect(x+20, h-bh, w, bh);
+
+      cx.fillStyle = 'rgba(255,255,255,.25)';
+      for (let wx=x+36; wx<x+20+w-36; wx+=38){
+        if (Math.random() < 0.18)
+          cx.fillRect(wx, h - bh + 18 + Math.random()*(bh-40), 4, 8);
+      }
+    }
+    return off;
+  }
+
+  function drawParallax(){
+    let baseY = GROUND_Y - (layers[0].height + layers[1].height + layers[2].height + layers[3].height);
+    for (let i=0;i<layers.length;i++){
+      const img = layerImages[i], h = layers[i].height, y = baseY; baseY += h;
+      const w = LOGICAL_W, off = (layerOffsets[i] % w);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img,0,0,img.width,img.height, -off, y, w, h);
+      ctx.drawImage(img,0,0,img.width,img.height,  w-off, y, w, h);
+    }
+  }
+
+  // --- Аудио (ненавязчивые «бипы») ---
+  function initAudio(){ if(!audioCtx){ try{ audioCtx = new (window.AudioContext||window.webkitAudioContext)(); }catch{} } }
+  function beep(f=440,d=.06,t='square',g=.04){
+    if(!audioCtx) return;
+    const o=audioCtx.createOscillator(), ga=audioCtx.createGain();
+    o.type=t; o.frequency.value=f; ga.gain.value=g;
+    o.connect(ga); ga.connect(audioCtx.destination); o.start();
+    setTimeout(()=>o.stop(), d*1000);
+  }
+  const beepJump = () => { initAudio(); beep(540,.05,'square',.03); };
+  const beepMilestone = () => { initAudio(); beep(720,.05,'sawtooth',.04); setTimeout(()=>beep(860,.05,'sawtooth',.04),70); };
+  const beepDeath = () => { initAudio(); beep(220,.14,'triangle',.05); };
+
+  // --- Лидерборд: один лучший на ник ---
+  function loadLB(){ try{ return JSON.parse(localStorage.getItem(LB_KEY)||'{}'); }catch{return{}} }
+  function saveLB(m){ try{ localStorage.setItem(LB_KEY, JSON.stringify(m)); }catch{} }
+  function upsertLB(n,v){ const lb=loadLB(); const prev=lb[n]||0; if(v>prev){ lb[n]=v; saveLB(lb); } renderLB(); }
+  function renderLB(){
+    const lb = loadLB();
+    const rows = Object.entries(lb).map(([k,v])=>({nick:k,pts:v})).sort((a,b)=>b.pts-a.pts).slice(0,15);
+    leaderRows.innerHTML = '';
+    rows.forEach((r,i)=>{
+      leaderRows.insertAdjacentHTML('beforeend', `
+        <div class="cell rank">${i+1}</div>
+        <div class="cell nick">${escapeHTML(r.nick)}</div>
+        <div class="cell pts">${r.pts.toLocaleString('ru-RU')}</div>
+      `);
+    });
+  }
+  const escapeHTML = s => (s+'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  renderLB();
+
+  // --- Управление ---
+  function requestJump(){
+    if (!running) return;
+    if (player.onGround){ player.vy = JUMP_VELOCITY; player.onGround = false; beepJump(); }
+  }
+  window.addEventListener('keydown', e=>{
+    if (e.code==='Space' || e.code==='ArrowUp'){ e.preventDefault(); requestJump(); }
+  }, {passive:false});
+  stage.addEventListener('pointerdown', e=>{ e.preventDefault(); requestJump(); }, {passive:false});
+  window.addEventListener('keydown', e=>{
+    if ((e.code==='Space'||e.code==='ArrowUp') && ['INPUT','BUTTON'].includes(document.activeElement.tagName)) e.preventDefault();
+  });
+
+  // Ник обязателен
+  nickInput.addEventListener('input', ()=>{ startBtn.disabled = nickInput.value.trim().length < 1; });
+  startBtn.addEventListener('click', ()=>{
+    const v = nickInput.value.trim(); if(!v) return; nick = v; startGame();
+  });
+  againBtn.addEventListener('click', ()=> startGame());
+
+  // --- Игра ---
+  function reset(){
+    running = true;
+    startUI.style.display = 'none';
+    overUI.style.display = 'none';
+    score = 0; baseSpeed = 8.0; avgSpeed=0; avgSamples=0;
+    obstacles = []; worldX = 0; lastSpawnX = -OBSTACLE_MIN_GAP;
+    player.y = GROUND_Y - player.h; player.vy = 0; player.onGround = true; player.animT = 0;
+    tPrev = performance.now(); scoreEl.textContent = '0';
+  }
+  function startGame(){
+    reset();
+    if (audioCtx && audioCtx.state==='suspended') audioCtx.resume();
+    requestAnimationFrame(loop);
+  }
+
+  function loop(){
+    if (!running) return;
+    const tNow = performance.now();
+    const dt = Math.min(40, tNow - tPrev) / 16.6667; // ~1 кадр при 60fps
+    tPrev = tNow;
+
+    baseSpeed = Math.min(maxSpeed, baseSpeed + accelPerSecond * dt);
+    const worldSpeed = baseSpeed;
+
+    // средняя скорость (не отображаем)
+    avgSpeed = (avgSpeed*avgSamples + worldSpeed)/(avgSamples+1); avgSamples++;
+
+    // параллакс
+    layers.forEach((ly,i)=> layerOffsets[i] = (layerOffsets[i] + worldSpeed * ly.speed * dt) % LOGICAL_W);
+    worldX += worldSpeed * dt;
+
+    updateObstacles(worldSpeed, dt);
+    updatePlayer(dt);
+
+    // очки по дистанции
+    score += Math.floor(worldSpeed * dt);
+    if (score>0 && score % 1000 === 0) beepMilestone();
+    scoreEl.textContent = score.toLocaleString('ru-RU');
+
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  function spawnObstacleIfNeeded(){
+    const dxSince = worldX - lastSpawnX;
+    // лёгкое уплотнение со временем, но без адской плотности
+    const minutes = worldX / (60*60*baseSpeed);
+    const tighten = 1 + 0.08 * minutes;
+    const minGap = Math.max(260, OBSTACLE_MIN_GAP / tighten);
+    const maxGap = Math.max(minGap+80, OBSTACLE_MAX_GAP / Math.sqrt(tighten));
+
+    if (dxSince >= minGap){
+      const last = obstacles[obstacles.length-1];
+      if (last){
+        const lastTailX = last.x + last.w;
+        if ((LOGICAL_W - lastTailX) < minGap) return; // избегаем «даблов»
+      }
+      const width = OBSTACLE_BASE_WIDTH + Math.floor(Math.random()*36);
+      const height = 80 + Math.floor(Math.random()*(OBSTACLE_MAX_HEIGHT-80));
+      obstacles.push({
+        x: LOGICAL_W + 10, y: GROUND_Y - height, w: width, h: height,
+        color: Math.random()<0.6 ? C.blue : C.red, passed:false
+      });
+      lastSpawnX = worldX + Math.floor(minGap + Math.random()*(maxGap-minGap));
+    }
+  }
+
+  function updateObstacles(spd, dt){
+    spawnObstacleIfNeeded();
+    for (const o of obstacles){
+      o.x -= spd * dt;
+      if (!o.passed && (o.x + o.w) < player.x) o.passed = true;
+    }
+    obstacles = obstacles.filter(o => o.x + o.w > -20);
+  }
+
+  function updatePlayer(dt){
+    player.vy += GRAVITY * dt; player.y += player.vy * dt;
+    const groundTop = GROUND_Y - player.h;
+    if (player.y >= groundTop){ player.y = groundTop; player.vy = 0; player.onGround = true; }
+    else player.onGround = false;
+
+    player.animT += dt * (player.onGround ? 0.9 : 0.5);
+
+    for (const o of obstacles){
+      if (rectsOverlap(player.x, player.y, player.w, player.h, o.x, o.y, o.w, o.h)){
+        beepDeath(); return gameOver();
+      }
+    }
+  }
+
+  const rectsOverlap = (ax,ay,aw,ah,bx,by,bw,bh)=> ax<bx+bw && ax+aw>bx && ay<by+bh && ay+ah>by;
+
+  // --- Рендер ---
+  function render(){
+    // фон
+    ctx.fillStyle = '#f7faff';
+    ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+
+    // параллакс-«город»
+    drawParallax();
+
+    // дорога
+    ctx.fillStyle = '#e9ecf5';
+    ctx.fillRect(0, GROUND_Y, LOGICAL_W, LOGICAL_H-GROUND_Y);
+    const off = (layerOffsets[3]*1.6) % 120;
+    ctx.fillStyle = 'rgba(19,39,102,0.12)';
+    for (let x=-120;x<LOGICAL_W+120;x+=120) ctx.fillRect(x - off, GROUND_Y+80, 60, 10);
+
+    // препятствия
+    for (const o of obstacles) drawObstacle(o);
+
+    // персонаж
+    drawPlayer();
+  }
+
+  function drawObstacle(o){
+    ctx.fillStyle = o.color;
+    ctx.fillRect(o.x|0, o.y|0, o.w, o.h);
+    ctx.fillStyle = 'rgba(0,0,0,0.10)';
+    ctx.fillRect((o.x+6)|0, (o.y+o.h)|0, o.w-12, 8);
+  }
+
+  function drawPlayer(){
+    const x=player.x|0, y=player.y|0, step=(player.animT|0)%6;
+    // тело в TEAM red
+    ctx.fillStyle=C.red; ctx.fillRect(x+16,y+18,32,46);
+    // голова
+    ctx.fillStyle='#ffd7bd'; ctx.fillRect(x+22,y,20,18);
+    ctx.fillStyle='#222'; ctx.fillRect(x+28,y+6,3,3);
+    // руки
+    ctx.fillStyle=C.red; ctx.fillRect(x+8,y+24,8,12); ctx.fillRect(x+48,y+24,8,12);
+    // ноги (синие)
+    ctx.fillStyle=C.blue;
+    if (player.onGround){
+      if (step<3){ ctx.fillRect(x+18,y+64,10,24); ctx.fillRect(x+36,y+64,10,24); }
+      else       { ctx.fillRect(x+14,y+64,10,26); ctx.fillRect(x+40,y+64,10,22); }
+    } else { ctx.fillRect(x+18,y+64,10,22); ctx.fillRect(x+36,y+64,10,22); }
+    // кроссовки
+    ctx.fillStyle='#fff'; ctx.fillRect(x+16,y+86,16,6); ctx.fillRect(x+36,y+86,16,6);
+    // тень
+    ctx.fillStyle='rgba(0,0,0,0.10)'; ctx.beginPath(); ctx.ellipse(x+player.w/2, GROUND_Y+6, 40, 10, 0, 0, Math.PI*2); ctx.fill();
+  }
+
+  // --- Гейм-овер ---
+  function gameOver(){
+    running = false;
+    upsertLB(nick, score);
+    finalScoreEl.textContent = score.toLocaleString('ru-RU');
+    const best = Math.max(score, (loadLB()[nick]||0));
+    bestScoreEl.textContent = best.toLocaleString('ru-RU');
+    overUI.style.display = 'flex';
+  }
+
+  // инициализация аудио по первому касанию
+  document.addEventListener('pointerdown', ()=>initAudio(), {once:true});
+  // автопауза при сворачивании
+  window.addEventListener('visibilitychange', ()=>{ if(document.hidden) running=false; });
+})();
+</script>
+</body>
+</html>
